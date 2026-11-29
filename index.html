@@ -77,6 +77,12 @@ input::-webkit-date-and-time-value{text-align:left;margin:0}
 .switch input:checked+span{background:var(--accent);color:var(--on)}
 .wide{padding:14px;font-weight:600}
 .sum2{font-size:30px;font-weight:800;margin:2px 0 6px}[hidden]{display:none!important}
+.avatar{border:0;padding:0;cursor:pointer;font:inherit;font-weight:700;color:#fff}
+textarea{width:100%;margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--soft);color:var(--text);font:13px/1.4 monospace}
+.quick{display:flex;gap:6px;overflow-x:auto;align-items:center;font-size:12px;color:var(--hint);margin:-4px 0 6px}
+.quick button{white-space:nowrap;background:none;border:1px solid var(--line);color:var(--hint);font-size:12px;font-weight:400;padding:4px 9px;border-radius:999px}
+.check{display:flex;gap:10px;align-items:center;margin-top:8px}.check input{-webkit-appearance:auto;appearance:auto;width:20px;height:20px;margin:0}
+a{text-decoration:none}
 </style>
 </head>
 <body>
@@ -92,9 +98,9 @@ const CATS = {
   inc: ['Зарплата','Дивиденды и проценты','Подработка','Переводы','Другое']
 };
 const COLORS = ['#a78bfa','#4fc3b0','#f0a56b','#ee7bb0','#6aa9f0','#9ccc65','#e0c35c','#ee7b78','#9b94ad','#b4937f','#7c8cf8'];
-const empty = () => ({opening:0,budgetTotal:0,dreams:[],debts:[],budget:{},theme:'',hide:false,tx:[],reg:[],loans:[],paid:{},goals:{months:6,dreamName:'Мечта',dreamSum:0}});
+const empty = () => ({opening:0,env:{},ch:[],backupDate:'',budgetTotal:0,dreams:[],debts:[],budget:{},theme:'',hide:false,tx:[],reg:[],loans:[],paid:{},goals:{months:6,dreamName:'Мечта',dreamSum:0}});
 let S = empty(), canSave = true;
-let gsub='dreams', lsub='active';
+let gsub='dreams', lsub='active', dmode='';
 let tab = 'home', view = '', edit = null, month = today().slice(0,7), filter = {type:'all',cat:'',q:''};
 
 function iso(d){return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`}
@@ -130,9 +136,9 @@ function applyTheme(){
 }
 tg?.onEvent?.('themeChanged',()=>render());
 // Свои окна вместо confirm/alert: системные окна во встроенных браузерах могут не открываться
-function sheet(text,onYes){
+function sheet(text,onYes,yes='Удалить'){
   const d=document.createElement('div'); d.className='sheet';
-  d.innerHTML=`<div class="card"><p>${esc(text)}</p>${onYes?'<button class="wide danger" data-yes>Удалить</button>':''}<button class="wide ghost" data-no>${onYes?'Отмена':'Понятно'}</button></div>`;
+  d.innerHTML=`<div class="card"><p>${esc(text)}</p>${onYes?`<button class="wide danger" data-yes>${yes}</button>`:''}<button class="wide ghost" data-no>${onYes?'Отмена':'Понятно'}</button></div>`;
   d.addEventListener('click',e=>{
     e.stopPropagation();
     if(e.target.closest('[data-yes]')){d.remove();onYes()}
@@ -147,6 +153,7 @@ function remove(list,id){
     const loan=S.loans.find(l=>l.id===item.key.split(':')[1]);
     if(loan) loan.balance+=item.principal||0;
   }
+  delete S.env[`${list==='reg'?'reg':list==='loans'?'loan':'debt'}:${id}`];
   if(list==='dreams') S.tx=S.tx.filter(t=>t.goalId!==id);
   S[list]=S[list].filter(x=>x.id!==id); edit=null; if(view==='add'||view==='dream') view=''; persist(); render();
 }
@@ -161,7 +168,7 @@ const loanPay = () => S.loans.filter(l=>l.balance>0).reduce((s,l)=>s+Math.min(l.
 function averages(){
   const cur = today().slice(0,7);
   const past = [1,2,3].map(i=>shift(cur,-i)).filter(m=>inMonth(m).some(t=>t.type!=='save'));
-  if(past.length) return {inc:past.reduce((s,m)=>s+sum(inMonth(m,'inc')),0)/past.length,
+  if(past.length) return {inc:past.reduce((s,m)=>s+sum(inMonth(m,'inc')),0)/past.length || S.reg.filter(r=>r.type==='inc').reduce((a,r)=>a+perMonth(r),0),
     exp:past.reduce((s,m)=>s+sum(inMonth(m,'exp')),0)/past.length, basis:`по факту за ${past.length} мес.`};
   const month_ = type => S.reg.filter(r=>r.type===type).reduce((a,r)=>a+perMonth(r),0);
   const regInc = month_('inc'), regExp = month_('exp')+loanPay();
@@ -233,15 +240,45 @@ function schedule(){
 
 /* ---------- Бюджет и план с зарплаты ---------- */
 const FIXED = ['Жильё','Кредиты','Связь'];
+const daysBetween = (a,b) => Math.round((new Date(b+'T12:00')-new Date(a+'T12:00'))/864e5);
+const foodLimit = () => S.reg.some(r=>r.type==='exp'&&r.cat==='Продукты') ? 0 : (S.budget['Продукты']||0);
+// Жильё, связь и кредиты, записанные только лимитом (без даты в «Регулярных»), тоже надо отложить
+function limitOnly(){
+  const spent=Object.fromEntries(byCat(today().slice(0,7)));
+  return FIXED.filter(c=>S.budget[c]>0 && !S.reg.some(r=>r.type==='exp'&&r.cat===c) && !(c==='Кредиты'&&S.loans.some(l=>l.balance>0)))
+    .map(c=>[c,Math.max(0,S.budget[c]-(spent[c]||0))]).filter(r=>r[1]>0);
+}
+// Сколько можно тратить: только из тех денег, что есть, за вычетом отложенного на платежи и продукты
 function dailyBudget(){
-  const everyday = CATS.exp.filter(c=>!FIXED.includes(c));
-  const bySum = everyday.reduce((a,c)=>a+(S.budget[c]||0),0), limit = S.budgetTotal||bySum;
-  if(!limit) return null;
-  const list = inMonth(today().slice(0,7),'exp').filter(t=>!t.key && !FIXED.includes(t.cat) && (S.budgetTotal || S.budget[t.cat]>0));
-  const spent=sum(list), spentToday=sum(list.filter(t=>t.date===today()));
-  const n=new Date(), daysLeft=new Date(n.getFullYear(),n.getMonth()+1,0).getDate()-n.getDate()+1;
-  const perDay=Math.max(0,limit-(spent-spentToday))/daysLeft;
-  return {limit,spent,spentToday,daysLeft,perDay,todayLeft:perDay-spentToday,tomorrow:daysLeft>1?Math.max(0,limit-spent)/(daysLeft-1):0};
+  const now=today(), soon=addDays(now,31);
+  const next=S.reg.filter(r=>r.type==='inc').map(r=>occurrences({...r,kind:'reg'},addDays(now,1),addDays(now,62))[0]?.date).filter(Boolean).sort()[0];
+  const days=next?daysBetween(now,next):30;
+  const raw={}, rows=[];
+  // до следующего дохода платёж откладывается целиком, более поздний — накопившейся долей
+  const put=(key,name,v)=>{raw[key]=raw[key]||{name,v:0}; raw[key].v+=v};
+  const need=(key,name,amount,date,period)=>{
+    const part = !next||date<next ? 1 : Math.max(0,1-daysBetween(now,date)/period);
+    put(key,name,amount*part);
+  };
+  payItems().filter(i=>i.type==='exp').forEach(it=>{
+    const period=it.freq==='week'?7:31;
+    const list=occurrences(it,addDays(now,it.freq==='week'?-6:-31),soon);
+    const before=list.filter((o,i)=>i===0 || (next&&o.date<next));
+    if(before.length) before.forEach(o=>need(`${it.kind}:${it.id}`,it.name,o.amount,o.date,period));
+  });
+  S.debts.filter(d=>!d.closed&&d.dir==='owe'&&d.due&&d.due<=soon).forEach(d=>need('debt:'+d.id,'Долг: '+d.name,d.amount,d.due,31));
+  limitOnly().forEach(([c,v])=>put('cat:'+c,c,v));
+  const food=foodLimit();
+  if(food) put('food','Продукты на '+days+' дн.',food*days/30.4);
+  Object.keys(S.env).forEach(k=>{const v=envGet(k); if(v>0){raw[k]=raw[k]||{name:envName(k),v:0}; raw[k].v=Math.max(raw[k].v,v)}});
+  Object.values(raw).forEach(r=>{if(r.v>0) rows.push([r.name,r.v])});
+  const reserve=rows.reduce((a,r)=>a+r[1],0);
+  const spentToday=sum(S.tx.filter(t=>t.type==='exp'&&t.date===now&&!t.key&&!FIXED.includes(t.cat)&&!(food&&t.cat==='Продукты')));
+  const other=S.budgetTotal ? Math.max(0,S.budgetTotal-food) : CATS.exp.filter(c=>!FIXED.includes(c)&&c!=='Продукты').reduce((a,c)=>a+(S.budget[c]||0),0);
+  const n=new Date(), cap=other ? other/new Date(n.getFullYear(),n.getMonth()+1,0).getDate() : Infinity;
+  const perDay=Math.min(Math.max(0,balance()+spentToday-reserve)/days, cap);
+  const free=balance()-reserve;
+  return {rows,reserve,free,next,days,spentToday,perDay,todayLeft:Math.max(0,Math.min(perDay-spentToday,free)),capped:perDay===cap};
 }
 function paycheckPlan(){
   const incomes=S.reg.filter(r=>r.type==='inc'), weekly=incomes.filter(r=>r.freq==='week');
@@ -253,6 +290,7 @@ function paycheckPlan(){
   S.loans.filter(l=>l.balance>0).forEach(l=>rows.push(['Кредит: '+l.name,Math.min(l.payment+(l.extra||0),l.balance*(1+l.rate/1200))/n]));
   const owe=S.debts.filter(d=>!d.closed&&d.dir==='owe');
   owe.filter(d=>d.due).forEach(d=>rows.push(['Долг: '+d.name,d.amount/Math.max(1,paydays(d.since&&d.due>=today()?d.since:today(),d.due))]));
+  limitOnly().forEach(([c])=>rows.push([c,S.budget[c]/n]));
   const food=S.budget['Продукты']||0, foodRegular=S.reg.some(r=>r.type==='exp'&&r.cat==='Продукты');
   if(food&&!foodRegular) rows.push(['Продукты',food/n]);
   const total=rows.reduce((a,r)=>a+r[1],0);
@@ -267,6 +305,7 @@ function shortfall(){
   }));
   S.debts.filter(d=>!d.closed&&d.dir==='owe'&&d.due&&d.due<=to).forEach(d=>add(d.due<from?from:d.due,-d.amount));
   const food=S.reg.some(r=>r.type==='exp'&&r.cat==='Продукты')?0:(S.budget['Продукты']||0)*12/365;
+  limitOnly().forEach(([,v])=>add(from,-v));
   let money_=balance(), worst=null, date0=null;
   for(let d=from; d<=to; d=addDays(d,1)){
     money_+=(events[d]||0)-(d>from?food:0);
@@ -292,13 +331,15 @@ function home(){
   if(view==='add') return addView();
   if(view==='reg') return regView();
   if(view==='budget') return budgetView();
+  if(view==='profile') return profileView();
+  if(view==='split') return splitView();
   if(view==='sched') return back+'<h2>График платежей</h2>'+schedList(schedule());
   const m=today().slice(0,7), cush=S.tx.filter(t=>t.type==='save'&&t.cat==='cushion'&&t.date.startsWith(m));
   const user=tg?.initDataUnsafe?.user, initials=((user?.first_name?.[0]||'Я')+(user?.last_name?.[0]||'')).toUpperCase();
   const hero=(cls,title,total,l1,v1,l2,v2)=>`<div class="hero ${cls}"><div class="row"><span>${title}</span><button data-act="hide" aria-label="Скрыть суммы">${icon('eye')}</button></div><div class="sum">${show(total)}</div>
     <div class="grid" style="margin:0"><div class="tile">↙ ${l1}<b>${show(v1)}</b></div><div class="tile">↗ ${l2}<b>${show(v2)}</b></div></div></div>`;
   const last=[...S.tx].reverse().sort((x,y)=>y.date.localeCompare(x.date)).slice(0,5);
-  return `<div class="row top"><div class="avatar">${esc(initials)}</div><div><button class="icbtn" data-act="theme" aria-label="Светлая или тёмная тема">${icon('theme')}</button><button class="icbtn" data-act="view" data-v="sched" aria-label="Напоминания">${icon('bell')}</button></div></div>
+  return `<div class="row top"><button class="avatar" data-act="view" data-v="profile" aria-label="Меню профиля">${esc(initials)}</button><div><button class="icbtn" data-act="view" data-v="sched" aria-label="Напоминания">${icon('bell')}</button></div></div>
   <div class="slides">${hero('','Твой баланс',balance(),'Доходы',sum(inMonth(m,'inc')),'Расходы',sum(inMonth(m,'exp')))}
   ${hero('green','Подушка безопасности',saved('cushion'),'Добавлено',sum(cush.filter(t=>t.amount>0)),'Снято',-sum(cush.filter(t=>t.amount<0)))}</div>
   <div class="dots"><i class="on"></i><i></i></div>
@@ -306,14 +347,19 @@ function home(){
   <div class="row"><h2>Последние операции</h2><button class="link" data-act="tab" data-v="ops">Все</button></div>
   ${last.length?`<div class="card">${last.map(txRow).join('')}</div>`:noOps}`;
 }
+function envCard(){
+  const keys=Object.keys(S.env).filter(k=>envGet(k)>0);
+  return keys.length?`<h2>Уже отложено</h2><div class="card">${keys.map(k=>`<div class="item row"><span>${esc(envName(k))}</span><span><b>${money(envGet(k))}</b> <button class="ghost" data-act="unenv" data-v="${esc(k)}" aria-label="Убрать">✕</button></span></div>`).join('')}</div>`:'';
+}
 function budgetView(){
   const spent=Object.fromEntries(byCat(today().slice(0,7))), b=dailyBudget(), p=paycheckPlan(), gap=shortfall();
   const dm = d => new Date(d+'T12:00').toLocaleDateString('ru-RU',{day:'numeric',month:'long'});
-  const daily = b ? `<div class="card"><div class="small">Сегодня ещё можно потратить</div><div class="sum2 ${b.todayLeft<0?'bad':'good'}">${money(b.todayLeft)}</div>
-    <div class="small">Дневная норма ${money(b.perDay)}, сегодня потрачено ${money(b.spentToday)}${b.daysLeft>1?`. С завтра: ${money(b.tomorrow)} в день`:''}</div>
-    <div class="bar ${b.spent>b.limit?'over':''}"><i style="width:${Math.min(100,pct(b.spent,b.limit))}%"></i></div>
-    <div class="small">Потрачено ${money(b.spent)} из ${money(b.limit)} · дней до конца месяца: ${b.daysLeft}</div></div>`
-    : '<div class="card">Задай лимит ниже, и здесь появится, сколько можно тратить в день.</div>';
+  const daily = `<div class="card"><div class="small">Сегодня ещё можно потратить</div><div class="sum2 ${b.todayLeft>0?'good':'bad'}">${money(b.todayLeft)}</div>
+    <div class="small">Дневная норма ${money(b.perDay)}${b.capped?' (по твоему лимиту)':''}, сегодня потрачено ${money(b.spentToday)}. ${b.next?'Следующий доход '+dm(b.next):'Регулярный доход не добавлен, считаю на 30 дней'}.</div>
+    <div class="item row" style="margin-top:8px"><span>Баланс</span><b>${money(balance())}</b></div>
+    ${b.rows.map(([name,v])=>`<div class="item row"><span>Отложить: ${esc(name)}</span><b>−${money(v)}</b></div>`).join('')}
+    <div class="item row"><span>${b.free<0?'Не хватает':'Свободно'}</span><b class="${b.free<0?'bad':'good'}">${money(Math.abs(b.free))}</b></div>
+    ${balance()<=0?'<div class="small">Денег на балансе нет. Добавь доход или начальный остаток внизу страницы.</div>':''}</div>`;
   const plan = !p ? '<div class="card">Добавь зарплату в «Регулярные» (раз в неделю или раз в месяц), и я посчитаю, сколько откладывать.</div>'
     : `<div class="card"><div class="small">${p.weekly?'С каждой недельной зарплаты':'С ежемесячной зарплаты'} ${money(p.pay)} отложи</div><div class="sum2">${money(p.total)}</div>
     ${p.rows.map(([name,v])=>`<div class="item row"><span>${esc(name)}</span><b>${money(v)}</b></div>`).join('')||'<div class="small">Добавь аренду, кредиты, долги и лимит на продукты.</div>'}
@@ -321,7 +367,7 @@ function budgetView(){
     ${p.noFood?'<div class="small">Продукты не учтены: задай для них лимит ниже.</div>':''}
     ${p.noDate.length?`<div class="small">Долги без срока не учтены (${p.noDate.length}). Укажи дату возврата.</div>`:''}</div>
     ${gap?`<div class="card bad">По датам платежей денег не хватит уже ${dm(gap.date)}. Наибольшая нехватка за 45 дней: ${money(gap.amount)}.</div>`:'<div class="card small">По записанным датам и балансу на ближайшие 45 дней денег хватает (учтены регулярные платежи, кредиты, долги со сроком и лимит на продукты).</div>'}`;
-  return `${back}<h2>Можно тратить</h2>${daily}<h2>Сколько откладывать</h2>${plan}
+  return `${back}<button class="wide" data-act="view" data-v="split">Разложить зарплату</button><h2>Можно тратить</h2>${daily}${envCard()}<h2>Сколько откладывать</h2>${plan}
   <h2>Лимиты на месяц</h2><form data-form="budget"><div class="card">${field('Общий лимит на повседневные траты, ₽','total','number',S.budgetTotal||'','min="0" placeholder="Например, 30000"')}
   <div class="small">Без жилья, связи, кредитов и платежей из графика. Если поле пустое, лимитом считается сумма лимитов по категориям ниже.</div></div>
   <div class="card">${CATS.exp.map((c,i)=>{const lim=S.budget[c]||0, v=spent[c]||0;
@@ -332,7 +378,7 @@ function addView(){
   const t = edit || {type:'exp',amount:'',cat:'',note:'',date:today()};
   const drop = edit?.id ? `<button type="button" class="wide danger" data-act="del" data-list="tx" data-v="${edit.id}">Удалить операцию</button>` : '';
   if(edit && (edit.key || edit.type==='save')) return `${back}<h2>${esc(label(edit))}</h2><div class="card"><div class="mid">${money(edit.amount)}</div><div class="small">${edit.date.split('-').reverse().join('.')} ${esc(edit.note)}</div>${drop}</div>`;
-  return `${back}<h2>${edit?.id?'Изменить операцию':'Новая операция'}</h2><form data-form="tx">
+  return `${back}<h2>${edit?.id?'Изменить операцию':'Новая операция'}</h2>${edit?'':quickRow()}<form data-form="tx">
   <div class="switch">${[['exp','Расход'],['inc','Доход']].map(([v,n])=>`<label><input type="radio" name="type" value="${v}" data-change="kind" ${t.type===v?'checked':''}><span>${n}</span></label>`).join('')}</div>
   <label class="amount"><input name="amount" type="number" step="any" min="0.01" inputmode="decimal" placeholder="0" value="${esc(t.amount)}" required aria-label="Сумма" style="width:${Math.max(2,String(t.amount).length+1)}ch">₽</label>
   <div class="cats">${catChips(t.type,t.cat)}</div>
@@ -385,8 +431,9 @@ function goals(){
   if(view==='dreamForm') return dreamForm();
   if(view==='dream' && edit) return dreamDetail();
   const p=plan();
-  const top=head('Цели','Копи на то, что важно',gsub==='dreams'?'dreamForm':'')+seg([['dreams','Мечты'],['cush','Подушка']],gsub,'gsub');
+  const top=head('Цели','Копи на то, что важно',gsub==='dreams'?'dreamForm':'')+seg([['dreams','Мечты'],['cush','Подушка'],['ch','Челленджи']],gsub,'gsub');
   const basis=`<div class="card small">Расчёт ${p.basis}: доход ${money(p.inc)} − расход ${money(p.exp)} = свободно ${money(p.free)} в месяц. 10% остаются запасом. Пока в подушке меньше 3 месяцев расходов, ей идёт 80% остатка, потом 50%, а после заполнения всё идёт на мечты.</div>`;
+  if(gsub==='ch') return top+challengesView();
   if(gsub==='cush'){
     const have=saved('cushion');
     return top+hero('green','В подушке',have,p.target,[['Отложено в этом месяце',money(monthSaved('cushion'))],['Совет на месяц',money(p.toCush)]])+
@@ -406,9 +453,19 @@ function dreamForm(){
 }
 function dreamDetail(){
   const d=dreamPlan(plan().toDream).find(x=>x.id===edit.id);
-  return `${back}<h2>${esc(d.name)}</h2><div class="card row">${ring(pct(d.have,d.sum),'--s:84px')}<div style="flex:1"><b>${money(d.have)}</b> из ${money(d.sum)}
-  <div class="small">${d.deadline?`Чтобы успеть, нужно ${money(d.need)} в месяц. `:''}Совет по твоему бюджету: ${money(d.advice)}</div></div></div>${saveForm('dream',d.id)}
-  <button class="wide ghost" data-act="view" data-v="dreamForm" data-keep="1">Изменить мечту</button><button class="wide danger" data-act="del" data-list="dreams" data-v="${d.id}">Удалить мечту</button>`;
+  const when=d.deadline?monthName(d.deadline):'';
+  const history=S.tx.filter(t=>t.type==='save'&&t.goalId===d.id).reverse();
+  const line=(title,sub,v)=>`<div class="tile row" style="margin-top:8px"><div><b style="font-size:15px;margin:0">${title}</b><div style="font-size:12px;opacity:.8">${sub}</div></div><b style="margin:0">${v}</b></div>`;
+  return `<div class="row">${back}<h2 style="flex:1;margin:0">${esc(d.name)}</h2><button class="ghost" data-act="view" data-v="dreamForm" data-keep="1" aria-label="Изменить">✎</button></div>
+  <div class="hero" style="margin-top:12px"><div class="row"><div><div>Собрано</div><div class="sum" style="margin:2px 0">${money(d.have)}</div><div>из ${money(d.sum)}${when?' · срок: '+when:''}</div></div>${ring(pct(d.have,d.sum))}</div>
+  ${line('План','по твоему бюджету в месяц',d.advice?money(d.advice):'—')}
+  ${line('Нужно',d.deadline?'в месяц, чтобы успеть':'в месяц, чтобы собрать за год',money(d.need))}</div>
+  ${d.late?`<div class="card" style="border-color:#f2a63a66"><span class="badge warn">⚠ Не успеваешь к сроку: ${when}</span><p>Нужно откладывать <b>${money(d.need)}</b> в месяц, а по бюджету получается ${money(d.advice)}.</p><button class="ghost" data-act="view" data-v="dreamForm" data-keep="1">Изменить план</button></div>`
+    : d.left ? (d.deadline?'<div class="card"><span class="badge ok">Успеваешь к сроку</span></div>':'') : '<div class="card"><span class="badge ok">Цель собрана 🎉</span></div>'}
+  <div class="grid"><button data-act="dmode" data-v="in">+ Пополнить</button><button class="ghost" data-act="dmode" data-v="out" ${d.have?'':'disabled style="opacity:.4"'}>Снять</button></div>
+  ${dmode?`<form class="card" data-form="save" data-goal="dream" data-id="${d.id}" data-sign="${dmode==='out'?-1:1}">${field(dmode==='out'?'Сколько снять, ₽':'Сколько отложить, ₽','amount','number','','required min="0.01"')}<button class="wide">${dmode==='out'?'Снять':'Пополнить'}</button></form>`:''}
+  <h2>История</h2>${history.length?`<div class="card">${history.map(t=>`<div class="item row"><span>${t.date.split('-').reverse().join('.')}</span><b class="${t.amount>0?'good':'bad'}">${t.amount>0?'+':'−'}${money(Math.abs(t.amount))}</b></div>`).join('')}</div>`:'<div class="small">Пока нет пополнений.</div>'}
+  <button class="wide danger" data-act="del" data-list="dreams" data-v="${d.id}">Удалить мечту</button>`;
 }
 
 /* ---------- Кредиты и долги ---------- */
@@ -484,6 +541,7 @@ function analytics(){
   ${card('Норма профицита',inc?pct(surplus,inc)+'%':'—','ориентир: от 20%')}
   ${card('В среднем в день',money(exp/days),'расходы')}</div>
   ${card('Профицит',money(surplus),'доходы минус расходы')}
+  ${month===today().slice(0,7)?tipsCard():''}
   <h2>Куда ушли деньги</h2><div class="card">${donut(rows,exp)}</div>
   <h2>Сравнение с прошлым месяцем</h2><div class="card">
   <div class="item">Отложил: <b>${money(sum(inMonth(month,'save')))}</b><div class="small">было ${money(sum(inMonth(prev,'save')))}</div></div>
@@ -494,9 +552,249 @@ function analytics(){
   <div class="item">Средний доход в месяц: <b>${money(avg)}</b><div class="small">${months.length<2?'для оценки стабильности нужно минимум 2 месяца':`${spread<15?'стабильный':spread<35?'умеренные колебания':'нестабильный'} (разброс ${Math.round(spread)}%)`}</div></div></div>`;
 }
 
+/* ---------- Меню профиля: тема, копия, календарь ---------- */
+let msg='', draft='';
+const cloud = () => { const c=tg?.CloudStorage; return c && tg.isVersionAtLeast?.('6.9') ? c : null };
+const cloudCall = (name,...args) => new Promise((ok,fail)=>{
+  const timer=setTimeout(()=>fail(new Error('timeout')),10000);
+  cloud()[name](...args,(err,res)=>{clearTimeout(timer); err?fail(err):ok(res)});
+});
+// Копия в облаке Telegram режется на части по 3500 знаков. Сначала пишутся части, потом указатель на них
+async function cloudSave(){
+  try{
+    const text=JSON.stringify(S), parts=text.match(/[\s\S]{1,3500}/g);
+    let old=null; try{old=JSON.parse(await cloudCall('getItem','bk_meta')||'null')}catch(e){}
+    const gen=old?.gen==='a'?'b':'a';
+    for(let i=0;i<parts.length;i++) await cloudCall('setItem',`bk_${gen}_${i}`,parts[i]);
+    await cloudCall('setItem','bk_meta',JSON.stringify({gen,n:parts.length,date:today()}));
+    S.backupDate=today(); persist(); msg='Копия сохранена в облаке Telegram';
+  }catch(e){msg='Не получилось сохранить в облако. Скопируй копию текстом.'}
+  render();
+}
+async function cloudLoad(){
+  try{
+    const meta=JSON.parse(await cloudCall('getItem','bk_meta')||'null');
+    if(!meta){msg='В облаке пока нет копии'; return render()}
+    let text=''; for(let i=0;i<meta.n;i++) text+=await cloudCall('getItem',`bk_${meta.gen}_${i}`);
+    restore(text,`от ${meta.date.split('-').reverse().join('.')}`);
+  }catch(e){msg='Не получилось прочитать копию из облака'; render()}
+}
+function restore(text,label=''){
+  let data;
+  try{data=JSON.parse(text); if(!Array.isArray(data.tx)||!Array.isArray(data.reg)||!data.goals) throw 0}
+  catch(e){return sheet('Это не похоже на копию из приложения. Вставь текст целиком.')}
+  sheet(`Заменить все текущие записи копией ${label}?`,()=>{S={...empty(),...data};msg='Записи восстановлены';persist();render()},'Заменить');
+}
+async function copyText(){
+  const text=JSON.stringify(S);
+  try{await navigator.clipboard.writeText(text); msg='Копия скопирована. Вставь её в «Избранное» в Telegram.'}
+  catch(e){draft=text; msg='Выдели весь текст в поле ниже и скопируй'}
+  render();
+}
+function profileView(){
+  const themes=[['','Как в системе'],['light','Светлая'],['dark','Тёмная']];
+  return `${back}<h2>Тема</h2>${seg(themes,S.theme,'settheme')}
+  <h2>Резервная копия</h2><div class="card">
+  ${cloud()?`<button class="wide" data-act="cloudsave">Сохранить в облако Telegram</button><button class="wide ghost" data-act="cloudload">Восстановить из облака</button>`:'<div class="small">Облако Telegram доступно, только когда приложение открыто в Telegram.</div>'}
+  <div class="small" style="margin-top:8px">${S.backupDate?'Последняя копия в облаке: '+S.backupDate.split('-').reverse().join('.'):'В облако ещё не сохранялось'}. Копия не обновляется сама: нажимай после важных изменений.</div></div>
+  <form class="card" data-form="restore"><button type="button" class="wide ghost" data-act="copy">Скопировать копию текстом</button>
+  <textarea name="text" rows="3" placeholder="Чтобы восстановить, вставь сюда копию">${esc(draft)}</textarea><button class="wide ghost">Восстановить из текста</button></form>
+  ${msg?`<div class="card">${esc(msg)}</div>`:''}
+  <h2>Напоминания</h2><div class="card"><button class="wide" data-act="calendar">Добавить платежи в календарь</button><div class="small" style="margin-top:8px">Откроется браузер. Напоминание придёт за день до платежа. Если платежи изменились, удали старые события и добавь заново.</div></div>`;
+}
+
+/* ---------- Календарь ---------- */
+function calendarEvents(){
+  const ev=[];
+  payItems().filter(i=>i.type==='exp').forEach(it=>{
+    const first=occurrences({...it,since:today()},today(),addDays(today(),62))[0]; if(!first) return;
+    let rule='FREQ=WEEKLY';
+    if(it.freq!=='week') rule='FREQ=MONTHLY;'+(it.day>28?`BYMONTHDAY=${Array.from({length:it.day-27},(_,i)=>28+i).join(',')};BYSETPOS=-1`:`BYMONTHDAY=${it.day}`);
+    ev.push({id:`${it.kind}-${it.id}`,date:first.date,title:`Платёж: ${it.name} — ${money(it.amount)}`,rule});
+  });
+  S.debts.filter(d=>!d.closed&&d.dir==='owe'&&d.due>=today()).forEach(d=>ev.push({id:'debt-'+d.id,date:d.due,title:`Вернуть долг: ${d.name} — ${money(d.amount)}`}));
+  return ev;
+}
+function buildIcs(ev){
+  const clean=s=>s.replace(/[\;,]/g,'\\$&').replace(/\s+/g,' ');
+  const stamp=new Date().toISOString().replace(/[-:]|\.\d+/g,'');
+  return ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//HiFinance//RU',...ev.flatMap(e=>['BEGIN:VEVENT',`UID:${e.id}@hifinance`,`DTSTAMP:${stamp}`,
+    `DTSTART;VALUE=DATE:${e.date.replace(/-/g,'')}`,`SUMMARY:${clean(e.title)}`,...(e.rule?['RRULE:'+e.rule]:[]),
+    'BEGIN:VALARM','ACTION:DISPLAY',`DESCRIPTION:${clean(e.title)}`,'TRIGGER:-PT14H','END:VALARM','END:VEVENT']),'END:VCALENDAR'].join('\r\n');
+}
+// Список платежей передаётся в браузер после знака #: эта часть адреса не отправляется на сервер
+function openCalendar(){
+  const ev=calendarEvents();
+  if(!ev.length) return sheet('Сначала добавь платежи в «Регулярные», кредиты или долги со сроком.');
+  const url=location.href.split('#')[0]+'#ics='+encodeURIComponent(buildIcs(ev));
+  if(initData&&tg?.openLink) tg.openLink(url); else { location.href=url; location.reload() }
+}
+function calendarPage(){
+  const m=location.hash.match(/^#ics=([^&]+)/); if(!m) return false;
+  const text=decodeURIComponent(m[1]);
+  document.documentElement.dataset.theme=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';
+  document.getElementById('app').innerHTML=`<h2>Напоминания о платежах</h2><div class="card">${[...text.matchAll(/^SUMMARY:(.*)$/gm)].map(x=>`<div class="item">${esc(x[1].replace(/\\(.)/g,'$1'))}</div>`).join('')}</div>
+  <a id="ics" download="hifinance.ics"><button class="wide">Добавить в календарь</button></a><p class="small">Открой скачанный файл и подтверди добавление. Лучше всего работает в Safari.</p>`;
+  document.getElementById('ics').href=URL.createObjectURL(new Blob([text],{type:'text/calendar;charset=utf-8'}));
+  return true;
+}
+
+/* ---------- Быстрые траты ---------- */
+function frequent(){
+  const map={};
+  S.tx.filter(t=>t.type==='exp'&&!t.key&&t.date>=addDays(today(),-60)).forEach(t=>{
+    const k=JSON.stringify([t.cat,t.note||'',t.amount]); map[k]=(map[k]||0)+1;
+  });
+  return Object.entries(map).filter(x=>x[1]>1).sort((a,b)=>b[1]-a[1]).slice(0,4).map(x=>JSON.parse(x[0]));
+}
+function quickRow(){
+  const list=frequent();
+  return list.length?`<div class="quick"><span>Повторить:</span>${list.map(([c,n,a])=>`<button type="button" data-act="quick" data-v="${esc(JSON.stringify([c,n,a]))}">${esc(n||c)} ${money(a)}</button>`).join('')}</div>`:'';
+}
+
+/* ---------- Разложить зарплату ---------- */
+// S.env — «конверты»: сколько уже отложено под каждый платёж
+const envFood = () => { const e=S.env.food; if(!e) return 0; const ids=new Set(e.seen);
+  return Math.max(0,e.amount-sum(S.tx.filter(t=>t.type==='exp'&&t.cat==='Продукты'&&t.date>=e.date&&!ids.has(t.id)))) };
+const envGet = k => k==='food' ? envFood() : (S.env[k]?.amount||0);
+const envName = k => S.env[k]?.name || k;
+const weeklyPay = () => S.reg.find(r=>r.type==='inc'&&r.freq==='week') || S.reg.find(r=>r.type==='inc');
+function paydaysBefore(date){
+  const p=weeklyPay(); if(!p) return 1;
+  return 1+occurrences({...p,kind:'reg',since:today()},addDays(today(),1),addDays(date,-1)).length;
+}
+function splitRows(){
+  const rows=[], perPay=weeklyPay()?.freq==='week'?52/12:1;
+  const add=(key,name,total,share)=>{const left=Math.max(0,total-envGet(key)), v=Math.ceil(Math.min(left,share(left))); if(v>0) rows.push({key,name,total,v})};
+  payItems().filter(i=>i.type==='exp').forEach(it=>{
+    const o=occurrences(it,addDays(today(),it.freq==='week'?-6:-31),addDays(today(),62))[0];
+    if(o) add(`${it.kind}:${it.id}`,it.name,o.amount,left=>left/paydaysBefore(o.date));
+  });
+  S.debts.filter(d=>!d.closed&&d.dir==='owe'&&d.due).forEach(d=>add('debt:'+d.id,'Долг: '+d.name,d.amount,left=>left/paydaysBefore(d.due)));
+  limitOnly().forEach(([c,v])=>add('cat:'+c,c,v,()=>S.budget[c]/perPay));
+  const food=foodLimit(); if(food) add('food','Продукты',food/perPay,left=>left);
+  const p=plan();
+  const goals=[];
+  if(p.toCush>0) goals.push({key:'cushion',name:'Подушка безопасности',v:Math.floor(p.toCush/perPay),goal:true});
+  dreamPlan(p.toDream).filter(d=>d.advice>0).forEach(d=>goals.push({key:'dream:'+d.id,name:'Мечта: '+d.name,v:Math.floor(d.advice/perPay),goal:true}));
+  return [...rows,...goals.filter(g=>g.v>0)];
+}
+function splitView(){
+  const rows=splitRows(), pay=weeklyPay(), amount=pay?.amount||'';
+  const got=S.tx.some(t=>t.type==='inc'&&t.cat==='Зарплата'&&t.date===today());
+  // цели предлагаются только из того, что остаётся после обязательного
+  let left=amount===''?Infinity:amount-rows.filter(r=>!r.goal).reduce((a,r)=>a+r.v,0);
+  // на жизнь остаётся сумма по лимитам повседневных трат (без продуктов), а без лимитов — половина остатка
+  if(left!==Infinity){
+    const perPay=pay.freq==='week'?52/12:1;
+    const living=(S.budgetTotal?Math.max(0,S.budgetTotal-foodLimit()):CATS.exp.filter(c=>!FIXED.includes(c)&&c!=='Продукты').reduce((x,c)=>x+(S.budget[c]||0),0))/perPay;
+    const room=Math.max(0,living?left-living:left/2), wanted=rows.filter(r=>r.goal).reduce((x,r)=>x+r.v,0);
+    const k=wanted>room?room/wanted:1;
+    rows.filter(r=>r.goal).forEach(r=>r.v=Math.floor(r.v*k));
+  }
+  return `${back}<h2>Разложить зарплату</h2><form data-form="split"><div class="card">${field('Сколько пришло, ₽','amount','number',amount,'required min="1"')}
+  <label class="check"><input type="checkbox" name="record" ${got?'':'checked'}> Записать эту сумму как доход</label></div>
+  <div class="card">${rows.map((r,i)=>field(r.name+(r.total?` · уже ${money(envGet(r.key))} из ${money(r.total)}`:''),'s'+i,'number',r.v,`min="0" data-split data-key="${esc(r.key)}" data-name="${esc(r.name)}" data-total="${r.total||''}"`)).join('')||'<div class="small">Пока нечего откладывать. Добавь платежи, долги, мечты или лимит на продукты.</div>'}
+  <div class="item row"><span>Останется свободно</span><b id="rest"></b></div></div><button class="wide">Отложить</button></form>
+  <div class="small">Деньги на платежи остаются на балансе, но помечаются как отложенные. Суммы на подушку и мечты переводятся в накопления. На жизнь оставляю сумму по твоим лимитам, а если их нет, половину остатка. Любую сумму можно поменять.</div>`;
+}
+function splitRest(){
+  const f=document.querySelector('[data-form=split]'); if(!f) return;
+  const rest=(Number(f.amount.value)||0)-[...f.querySelectorAll('[data-split]')].reduce((a,x)=>a+(Number(x.value)||0),0);
+  const el=document.getElementById('rest'); el.textContent=money(rest); el.className=rest<0?'bad':'good';
+}
+function applySplit(f){
+  const amount=Number(f.amount.value)||0, record=f.record.checked;
+  const rows=[...f.querySelectorAll('[data-split]')].map(x=>({...x.dataset,v:Math.max(0,Number(x.value)||0)})).filter(r=>r.v>0);
+  const total=rows.reduce((a,r)=>a+r.v,0), have=balance()+(record?amount:0);
+  const taken=Object.keys(S.env).reduce((a,k)=>a+envGet(k),0);
+  if(total>amount) return sheet('Раскладываешь больше, чем пришло. Уменьши суммы.');
+  if(total>have-taken) return sheet('Столько свободных денег на балансе нет. Проверь баланс и уже отложенное.');
+  if(record) S.tx.push({id:uid(),type:'inc',cat:'Зарплата',amount,note:'',date:today()});
+  rows.forEach(r=>{
+    if(r.key==='cushion') S.tx.push({id:uid(),type:'save',cat:'cushion',amount:r.v,note:'',date:today()});
+    else if(r.key.startsWith('dream:')) S.tx.push({id:uid(),type:'save',cat:'dream',goalId:r.key.slice(6),amount:r.v,note:'',date:today()});
+    else if(r.key==='food') S.env.food={name:'Продукты',amount:envFood()+r.v,date:today(),seen:S.tx.filter(t=>t.date===today()).map(t=>t.id)};
+    else S.env[r.key]={name:r.name,amount:Math.min(Number(r.total)||Infinity,envGet(r.key)+r.v)};
+  });
+  view='budget'; persist(); render();
+}
+
+/* ---------- Советы ---------- */
+function tips(){
+  const out=[], cur=today().slice(0,7), prev=shift(cur,-1), day=today().slice(8);
+  const upto=m=>inMonth(m,'exp').filter(t=>t.date.slice(8)<=day&&!t.key);
+  const group=list=>list.reduce((a,t)=>(a[t.cat]=(a[t.cat]||0)+t.amount,a),{});
+  const now=group(upto(cur)), was=group(upto(prev));
+  Object.keys(now).filter(c=>was[c]>0&&now[c]>=was[c]*1.3&&now[c]-was[c]>=300).sort((a,b)=>(now[b]-was[b])-(now[a]-was[a])).slice(0,2)
+    .forEach(c=>out.push(`На «${c}» ушло на ${Math.round((now[c]/was[c]-1)*100)}% больше, чем за те же дни прошлого месяца (+${money(now[c]-was[c])}).`));
+  byCat(cur).filter(([c,v])=>S.budget[c]>0&&v>S.budget[c]).forEach(([c,v])=>out.push(`Лимит «${c}» превышен на ${money(v-S.budget[c])}.`));
+  const inc=sum(inMonth(cur,'inc')), exp=sum(inMonth(cur,'exp')), a=averages();
+  if(inc>0&&exp>inc) out.push(`В этом месяце расходы больше доходов на ${money(exp-inc)}.`);
+  const load=pct(loanPay(),inc||a.inc); if((inc||a.inc)&&load>40) out.push(`На кредиты уходит ${load}% дохода. Постарайся не брать новых и по возможности гаси досрочно самый дорогой.`);
+  if(a.exp>0&&saved('cushion')<a.exp*3) out.push(`Подушки хватит на ${(saved('cushion')/a.exp).toFixed(1)} мес. Первая цель — 3 месяца расходов (${money(a.exp*3)}).`);
+  const cafe=upto(cur).filter(t=>t.cat==='Кафе и фастфуд');
+  if(cafe.length>=5) out.push(`Кафе и фастфуд: ${cafe.length} покупок на ${money(sum(cafe))} в этом месяце. Мелкие траты складываются.`);
+  if(!Object.values(S.budget).some(v=>v>0)&&!S.budgetTotal) out.push('Задай лимиты в «Бюджете», и будет видно, сколько можно тратить в день.');
+  return out.slice(0,4);
+}
+const tipsCard = () => { const t=tips(); return `<h2>Советы</h2><div class="card">${t.map(x=>`<div class="item">💡 ${esc(x)}</div>`).join('')||'<div class="small">Пока замечаний нет. Записывай траты, и советы станут точнее.</div>'}</div>` };
+
+/* ---------- Челленджи ---------- */
+const CHALLENGES=[
+  {key:'Кафе и фастфуд',type:'cat',len:7,title:'Неделя без кафе и доставки',desc:'7 дней без трат в «Кафе и фастфуд».'},
+  {key:'Развлечения',type:'cat',len:7,title:'Неделя без развлечений',desc:'7 дней без трат в «Развлечения».'},
+  {key:'Одежда',type:'cat',len:30,title:'Месяц без новой одежды',desc:'30 дней без трат в «Одежда».'},
+  {key:'nospend1',type:'nospend',len:1,title:'День без трат',desc:'Сегодня никаких покупок. Жильё, связь и кредиты не считаются.'},
+  {key:'nospend3',type:'nospend',len:3,title:'Три дня без трат',desc:'Заранее купи продукты и продержись 3 дня.'},
+  {key:'food',type:'less',cat:'Продукты',len:7,title:'Экономная неделя в магазине',desc:'Потрать на продукты на 20% меньше обычного.'},
+  {key:'transport',type:'less',cat:'Транспорт',len:7,title:'Меньше такси',desc:'Потрать на транспорт на 20% меньше обычного: пешком или общественным.'},
+  {key:'diary',type:'diary',len:7,title:'Финансовый дневник',desc:'Записывай хотя бы одну операцию каждый день, 7 дней подряд.'},
+  {key:'daily',type:'daily',len:7,title:'Копилка каждый день',desc:'Откладывай любую сумму в подушку или на мечту 7 дней подряд.'},
+  {key:'save1000',type:'save',goal:1000,len:7,title:'1 000 ₽ за неделю',desc:'Отложи в накопления 1 000 ₽ за 7 дней.'},
+  {key:'save5000',type:'save',goal:5000,len:30,title:'5 000 ₽ за месяц',desc:'Отложи в накопления 5 000 ₽ за 30 дней.'}
+];
+function challengeState(c){
+  const def=CHALLENGES.find(x=>x.key===(c.key||c.cat)), len=c.len||7, end=addDays(c.start,len-1);
+  const fresh=S.tx.filter(t=>t.date>=c.start&&t.date<=end&&!c.seen.includes(t.id));
+  const spend=fresh.filter(t=>t.type==='exp'&&!t.key), over=today()>end;
+  // дни, которые уже закончились: в каждом должна быть нужная запись
+  const missed=test=>{for(let d=c.start; d<=end&&d<today(); d=addDays(d,1)) if(!S.tx.some(t=>t.date===d&&test(t))) return true; return false};
+  let failed=false, done=false, note='';
+  if(def.type==='cat') failed=spend.some(t=>t.cat===def.key);
+  if(def.type==='nospend') failed=spend.some(t=>!FIXED.includes(t.cat));
+  if(def.type==='less'){const v=sum(spend.filter(t=>t.cat===def.cat)), max=c.usual*0.8; failed=v>max; note=`Потрачено ${money(v)} из ${money(max)}`}
+  if(def.type==='diary') failed=missed(()=>true);
+  if(def.type==='daily') failed=missed(t=>t.type==='save'&&t.amount>0);
+  if(def.type==='save'){const v=sum(fresh.filter(t=>t.type==='save')); done=v>=def.goal; failed=!done&&over; note=`Отложено ${money(v)} из ${money(def.goal)}`}
+  else done=!failed&&over;
+  // оценка экономии: только там, где челлендж про сокращение трат
+  const gain = !done ? 0 : def.type==='less' ? Math.max(0,c.usual-sum(spend.filter(t=>t.cat===def.cat))) : ['cat','nospend'].includes(def.type) ? c.usual : 0;
+  return {end,len,failed,done,note,gain,day:Math.max(1,Math.min(len,daysBetween(c.start,today())+1))};
+}
+function challengesView(){
+  const states=S.ch.map(challengeState), won=states.filter(x=>x.done);
+  return `<div class="card"><div class="small">Сэкономлено на челленджах (оценка)</div><div class="sum2">${money(won.reduce((a,x)=>a+x.gain,0))}</div><div class="small">Пройдено: ${won.length}. Экономия считается по твоим обычным тратам за последние 4 недели.</div></div>`+
+  CHALLENGES.map(def=>{
+    const c=[...S.ch].reverse().find(x=>(x.key||x.cat)===def.key), st=c&&challengeState(c), active=st&&!st.failed&&!st.done;
+    const status=!c?`<span class="badge">${def.len} дн.</span>`:st.failed?'<span class="badge warn">Не получилось</span>':st.done?`<span class="badge ok">Пройден${st.gain?' · +'+money(st.gain):''}</span>`:`<span class="badge">День ${st.day} из ${st.len}</span>`;
+    return `<div class="card"><div class="row"><b>${def.title}</b>${status}</div><div class="small">${def.desc}</div>
+    ${active?`<div class="small">${st.note}</div><div class="bar"><i style="width:${st.day/st.len*100}%"></i></div><button class="ghost" data-act="chstop" data-v="${c.id}">Отменить</button>`:`<button class="wide ghost" data-act="chstart" data-v="${def.key}">${c?'Начать заново':'Начать'}</button>`}</div>`;
+  }).join('');
+}
+function startChallenge(key){
+  const def=CHALLENGES.find(x=>x.key===key), from=addDays(today(),-28);
+  const list=S.tx.filter(t=>t.type==='exp'&&!t.key&&t.date>=from&&t.date<today()&&
+    (def.type==='cat'?t.cat===def.key:def.type==='less'?t.cat===def.cat:def.type==='nospend'?!FIXED.includes(t.cat):false));
+  const usual=Math.round(sum(list)/28*def.len);
+  if(def.type==='less'&&!usual) return sheet(`Сначала записывай траты в «${def.cat}» хотя бы несколько дней: без этого не с чем сравнивать.`);
+  S.ch.push({id:uid(),key,len:def.len,start:today(),usual,seen:S.tx.filter(t=>t.date===today()).map(t=>t.id)});
+}
+
 const TABS={home:['Главная',home],ops:['Операции',ops],goals:['Цели',goals],loans:['Кредиты',loans],an:['Аналитика',analytics]};
 function render(){
   applyTheme();
+  queueMicrotask(splitRest);
   document.getElementById('app').innerHTML=(canSave?'':'<div class="card bad">Нет связи с сервером: изменения не сохраняются. Открой приложение заново.</div>')+TABS[tab][1]();
   document.getElementById('nav').innerHTML=Object.entries(TABS).map(([k,[n]])=>`<button class="${k===tab?'on':''}" data-act="tab" data-v="${k}">${icon(k)}${n}</button>`).join('');
   const sl=document.querySelector('.slides');
@@ -513,26 +811,39 @@ document.addEventListener('click',e=>{
   if(act==='view'){view=v;if(!b.dataset.keep) edit=null}
   if(act==='gsub') gsub=v;
   if(act==='lsub') lsub=v;
-  if(act==='dream'){edit=S.dreams.find(x=>x.id===v);view='dream'}
+  if(act==='dmode') dmode=v;
+  if(act==='dream'){dmode='';edit=S.dreams.find(x=>x.id===v);view='dream'}
   if(act==='editDebt'){edit=S.debts.find(x=>x.id===v);view='debtForm'}
-  if(act==='closeDebt'){const d=S.debts.find(x=>x.id===v);d.closed=!d.closed;persist()}
+  if(act==='closeDebt'){const d=S.debts.find(x=>x.id===v);d.closed=!d.closed;delete S.env['debt:'+v];persist()}
   if(act==='month') month=shift(month,+v);
   if(act==='ftype') filter.type=v;
   if(act==='editTx'){edit=S.tx.find(x=>x.id===v);view='add';if(tab!=='ops')tab='home'}
   if(act==='editReg') edit=S.reg.find(x=>x.id===v);
   if(act==='editLoan'){edit=S.loans.find(x=>x.id===v);view='loanForm'}
   if(act==='del') return sheet(list==='dreams'?'Удалить мечту? Отложенные на неё деньги вернутся в баланс.':'Удалить эту запись?',()=>remove(list,v));
-  if(act==='theme'){S.theme=isDark()?'light':'dark';persist()}
+  if(act==='settheme'){S.theme=v;persist()}
+  if(act==='view') msg=draft='';
+  if(act==='cloudsave'){msg='Сохраняю…';render();return cloudSave()}
+  if(act==='cloudload') return cloudLoad();
+  if(act==='copy') return copyText();
+  if(act==='calendar') return openCalendar();
+  if(act==='quick'){const [cat,note,amount]=JSON.parse(v);S.tx.push({id:uid(),type:'exp',cat,note,amount,date:today()});view='';persist()}
+  if(act==='unenv'){delete S.env[v];persist()}
+  if(act==='chstart'){startChallenge(v);persist()}
+  if(act==='chstop'){S.ch=S.ch.filter(c=>c.id!==v);persist()}
   if(act==='hide'){S.hide=!S.hide;persist()}
   if(act==='pay'){
     const i=schedule().find(x=>x.key===v); if(!i) return;
     const t={id:uid(),key:v,type:i.type,amount:i.amount,cat:i.kind==='loan'?'Кредиты':i.cat,note:i.name,date:today()};
     if(i.kind==='loan'){const l=S.loans.find(x=>x.id===i.id); t.principal=Math.max(0,i.amount-l.balance*l.rate/1200); l.balance=Math.max(0,l.balance-t.principal)}
+    const ek=`${i.kind}:${i.id}`; if(S.env[ek]){S.env[ek].amount-=t.amount; if(S.env[ek].amount<=0) delete S.env[ek]}
+    if(i.kind==='reg'&&S.env['cat:'+i.cat]) delete S.env['cat:'+i.cat];
     S.tx.push(t); S.paid[v]=true; persist();
   }
   render();
 });
 document.addEventListener('input',e=>{
+  if(e.target.closest('[data-form=split]')) splitRest();
   if(e.target.closest('.amount')) e.target.style.width=Math.max(2,e.target.value.length+1)+'ch';
 });
 document.addEventListener('change',e=>{
@@ -546,6 +857,8 @@ document.addEventListener('change',e=>{
 document.addEventListener('submit',e=>{
   e.preventDefault();
   const f=e.target, kind=f.dataset.form, d=Object.fromEntries(new FormData(f));
+  if(kind==='split') return applySplit(f);
+  if(kind==='restore') return restore(d.text);
   for(const k of ['amount','day','balance','rate','payment','extra','term','sum','months','opening']) if(k in d) d[k]=Number(d[k])||0;
   const id=edit?.id||uid();
   if(kind==='tx'){upsert(S.tx,{...d,id});view='';}
@@ -560,9 +873,10 @@ document.addEventListener('submit',e=>{
     const goal=f.dataset.goal;
     if(!d.amount) return;
     const goalId=f.dataset.id||undefined;
+    d.amount*=Number(f.dataset.sign||1);
     if((goalId?dreamSaved(goalId):saved(goal))+d.amount<0) return sheet('В копилке нет такой суммы');
     S.tx.push({id:uid(),type:'save',cat:goal,goalId,amount:d.amount,note:'',date:today()});
-    persist(); return render();
+    dmode=''; persist(); return render();
   }
   edit=null; persist(); render();
 });
@@ -595,7 +909,7 @@ async function load(){
   }
   render();
 }
-load();
+if(!calendarPage()) load();
 </script>
 </body>
 </html>
